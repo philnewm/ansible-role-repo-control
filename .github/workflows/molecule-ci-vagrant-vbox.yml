@@ -9,6 +9,11 @@ on:
         description: Scenario to run for this molecule test
         type: string
         required: true
+      collect_metrics:
+        description: Collect VM and runner performance metrics
+        type: boolean
+        required: false
+        default: false
     secrets:
       env_secrets:
         description: Custom environment setup for molecule test run
@@ -16,6 +21,7 @@ on:
 
 env:
   PYTHON_VERSION: "3.13"
+  MOLECULE_METRICS: ${{ inputs.collect_metrics && '1' || '0' }}
 
 permissions:
   contents: read
@@ -118,8 +124,40 @@ jobs:
         run: |
           sudo modprobe -r kvm_intel kvm_amd kvm 2>/dev/null || true
 
+      # - name: Run molecule test
+      #   run: |
+      #     molecule test -s ${{ inputs.scenario_name }}
+
       - name: Run molecule test
+        env:
+          MOLECULE_SCENARIO: ${{ inputs.scenario_name }}
         run: |
-          molecule test -s ${{ inputs.scenario_name }}
+          if [[ "$MOLECULE_METRICS" == "1" ]]; then
+            mkdir -p ci-metrics
+
+            {
+              lscpu
+              free -h
+              lsblk
+              VBoxManage list hostinfo
+            } > ci-metrics/runner-info.log
+
+            TZ=UTC stdbuf -oL vmstat -w -t 5 \
+              > ci-metrics/runner-vmstat.log &
+            metrics_pid=$!
+
+            trap 'kill "$metrics_pid" 2>/dev/null || true' EXIT
+          fi
+
+          molecule test -s "$MOLECULE_SCENARIO"
+
+      - name: Upload performance metrics
+        if: ${{ always() && inputs.collect_metrics }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: metrics-${{ inputs.scenario_name }}
+          path: ci-metrics/
+          retention-days: 7
+          if-no-files-found: warn
 
 ...
